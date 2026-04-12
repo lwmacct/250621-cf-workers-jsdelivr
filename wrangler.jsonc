@@ -2,7 +2,20 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "250621-cf-workers-jsdelivr",
   "main": "src/index.ts",
-  "compatibility_date": "2025-06-21"
+  "compatibility_date": "2026-04-12",
+  "workers_dev": true,
+  "preview_urls": true,
+  "routes": [
+    {
+      "pattern": "a.cf.tinyin.ai",
+      "custom_domain": true
+    },
+    {
+      "pattern": "b.cf.tinyin.ai",
+      "custom_domain": true
+    }
+  ],
+
   // "compatibility_flags": [
   //   "nodejs_compat"
   // ],

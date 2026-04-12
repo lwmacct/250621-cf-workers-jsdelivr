@@ -73,13 +73,26 @@ app.all("*", async (c: Context): Promise<Response> => {
   return await fetchAndApply(c.req.raw);
 });
 
+const REWRITTEN_BODY_HEADERS = [
+  "accept-ranges",
+  "content-encoding",
+  "content-length",
+  "content-range",
+  "etag",
+  "last-modified",
+] as const;
+
 /**
  * 主要的代理处理函数
  */
 async function fetchAndApply(request: Request): Promise<Response> {
   // 方法验证
   if (!config.allowed_methods.includes(request.method)) {
-    return new Response("Method Not Allowed", { status: 405 });
+    return buildTextResponse("Method Not Allowed", 405, request);
+  }
+
+  if (request.method === "OPTIONS") {
+    return buildPreflightResponse(request);
   }
 
   const region: string = request.headers.get("cf-ipcountry")?.toUpperCase() || "UNKNOWN";
@@ -103,15 +116,15 @@ async function fetchAndApply(request: Request): Promise<Response> {
 
   // 地区和IP封禁检查
   if (config.blocked_region.includes(region)) {
-    return new Response("Access denied: WorkersProxy is not available in your region yet.", {
-      status: 403,
-    });
+    return buildTextResponse(
+      "Access denied: WorkersProxy is not available in your region yet.",
+      403,
+      request,
+    );
   }
 
   if (config.blocked_ip_address.includes(ipAddress)) {
-    return new Response("Access denied: Your IP address is blocked by WorkersProxy.", {
-      status: 403,
-    });
+    return buildTextResponse("Access denied: Your IP address is blocked by WorkersProxy.", 403, request);
   }
 
   // 代理请求处理
@@ -122,11 +135,22 @@ async function fetchAndApply(request: Request): Promise<Response> {
 
     newRequestHeaders.set("Host", upstreamDomain);
     newRequestHeaders.set("Referer", url.href);
+    newRequestHeaders.delete("cf-connecting-ip");
+    newRequestHeaders.delete("cf-ipcountry");
 
-    const originalResponse = await fetch(url.href, {
+    const fetchOptions: RequestInit & { cf?: { cacheTtl: number; cacheEverything: boolean } } = {
       method: method,
       headers: newRequestHeaders,
-    });
+    };
+
+    if (method === "GET" || method === "HEAD") {
+      fetchOptions.cf = {
+        cacheTtl: config.cache_ttl,
+        cacheEverything: true,
+      };
+    }
+
+    const originalResponse = await fetch(url.href, fetchOptions);
 
     const originalResponseClone = originalResponse.clone();
     const responseHeaders = originalResponse.headers;
@@ -134,33 +158,108 @@ async function fetchAndApply(request: Request): Promise<Response> {
     const status = originalResponse.status;
 
     // 设置CORS和安全头
-    newResponseHeaders.set("access-control-allow-origin", "*");
-    newResponseHeaders.set("access-control-allow-credentials", "true");
+    applyCorsHeaders(newResponseHeaders, request);
+    applyCacheHeaders(newResponseHeaders);
     newResponseHeaders.delete("content-security-policy");
     newResponseHeaders.delete("content-security-policy-report-only");
     newResponseHeaders.delete("clear-site-data");
 
     // 内容类型检查和处理
     const contentType = newResponseHeaders.get("content-type");
-    let originalText: ReadableStream | string;
+    let responseBody: BodyInit | null;
 
     if (contentType && contentType.includes("text/html")) {
-      originalText = await replaceResponseText(originalResponseClone, upstreamDomain, urlHost);
+      responseBody = await replaceResponseText(originalResponseClone, upstreamDomain, urlHost);
+      removeRewrittenBodyHeaders(newResponseHeaders);
     } else {
-      originalText = originalResponseClone.body || "";
+      responseBody = originalResponseClone.body;
     }
 
-    response = new Response(originalText, {
+    response = new Response(responseBody, {
       status,
       headers: newResponseHeaders,
     });
   } catch (error: unknown) {
     // 错误处理
     console.error("Proxy error:", error);
-    response = new Response("Internal Server Error", { status: 500 });
+    response = buildTextResponse("Internal Server Error", 500, request);
   }
 
   return response;
+}
+
+function buildPreflightResponse(request: Request): Response {
+  const headers = new Headers();
+  applyCorsHeaders(headers, request);
+
+  const requestHeaders = request.headers.get("access-control-request-headers");
+  if (requestHeaders) {
+    headers.set("access-control-allow-headers", requestHeaders);
+  }
+
+  return new Response(null, {
+    status: 204,
+    headers,
+  });
+}
+
+function buildTextResponse(body: string, status: number, request: Request): Response {
+  const headers = new Headers({
+    "content-type": "text/plain; charset=utf-8",
+  });
+
+  applyCorsHeaders(headers, request);
+
+  if (status === 405) {
+    headers.set("allow", config.allowed_methods.join(", "));
+  }
+
+  return new Response(body, {
+    status,
+    headers,
+  });
+}
+
+function applyCorsHeaders(headers: Headers, request: Request): void {
+  const requestOrigin = request.headers.get("origin");
+
+  if (requestOrigin) {
+    headers.set("access-control-allow-origin", requestOrigin);
+    appendVaryHeader(headers, "Origin");
+  } else {
+    headers.set("access-control-allow-origin", "*");
+  }
+
+  headers.set("access-control-allow-methods", config.allowed_methods.join(", "));
+  headers.set("access-control-max-age", "86400");
+  headers.set("access-control-expose-headers", "cache-control, content-length, content-range, content-type, etag");
+}
+
+function applyCacheHeaders(headers: Headers): void {
+  headers.set("cache-control", `public, max-age=${config.cache_ttl}`);
+}
+
+function appendVaryHeader(headers: Headers, value: string): void {
+  const currentVary = headers.get("vary");
+
+  if (!currentVary) {
+    headers.set("vary", value);
+    return;
+  }
+
+  const varyValues = currentVary
+    .split(",")
+    .map((item) => item.trim().toLowerCase());
+
+  if (!varyValues.includes(value.toLowerCase())) {
+    headers.set("vary", `${currentVary}, ${value}`);
+  }
+}
+
+function removeRewrittenBodyHeaders(headers: Headers): void {
+  for (const header of REWRITTEN_BODY_HEADERS) {
+    headers.delete(header);
+  }
 }
 
 /**
