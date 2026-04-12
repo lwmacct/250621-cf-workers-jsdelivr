@@ -7,13 +7,13 @@
   "preview_urls": true,
   "routes": [
     {
-      "pattern": "a.cf.tinyin.ai",
-      "custom_domain": true
+      "pattern": "250621-cf-workers-jsdelivr.p.tinyin.ai",
+      "custom_domain": true,
     },
     {
-      "pattern": "b.cf.tinyin.ai",
-      "custom_domain": true
-    }
+      "pattern": "250621-cf-workers-jsdelivr.p.tinyin.ai",
+      "custom_domain": true,
+    },
   ],
 
   // "compatibility_flags": [
